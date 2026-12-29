@@ -412,7 +412,9 @@ async function start() {
       const p = ((u + .5) / w - .5) * 2 * Math.PI; v.set(Math.cos(p) * c, y, Math.sin(p) * c); y >= 0 ? o.lerpColors(O, S, y ** .6) : o.lerpColors(O, G, Math.min(1, -y * 5));
       for (const q of Q) { const k = q.p.dot(q.n) / v.dot(q.n); if (k > 0) { const a = Math.abs(v.dot(q.X) * k - q.p.dot(q.X)), b = Math.abs(v.dot(q.Y) * k - q.p.dot(q.Y)); if (a < q.w && b < q.h) { const e = Math.min(1, (q.w - a) / .35, (q.h - b) / .35); o.lerp(q.c, e); } } }
       d[i] = o.r; d[i + 1] = o.g; d[i + 2] = o.b; d[i + 3] = 1; } }
-    return pano(d, w, h, THREE.FloatType);
+    // Media precisión: muchos móviles no filtran texturas de 32 bits y dejan el modelo sin luz de ambiente.
+    const half = new Uint16Array(d.length); for (let i = 0; i < d.length; i++) half[i] = THREE.DataUtils.toHalfFloat(d[i]);
+    return pano(half, w, h, THREE.HalfFloatType);
   }
   function pano(d, w, h, type, format = THREE.RGBAFormat) { const t = new THREE.DataTexture(d, w, h, format, type); t.minFilter = t.magFilter = THREE.LinearFilter; t.mapping = THREE.EquirectangularReflectionMapping; t.wrapS = THREE.RepeatWrapping; t.needsUpdate = true; return t; }
   const exr = b => { const q = new EXRLoader().parse(b); return pano(q.data, q.width, q.height, q.type, q.format); };
