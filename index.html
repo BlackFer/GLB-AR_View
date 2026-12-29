@@ -613,16 +613,26 @@ async function start() {
     return g;
   }
 
-  light(); lsync.forEach(f => f()); put(sample(), [], 'Cámara de ejemplo', 0); select(mats[0], false);
-  const ro = new ResizeObserver(size); ro.observe(stage); size(); say('');
+  light(); lsync.forEach(f => f());
+  const ro = new ResizeObserver(size); ro.observe(stage); size();
   arReady();
-  /* Fuera de Claude, visor.html?modelo=silla.glb abre un modelo guardado junto a la página. */
-  const ask = !hosted && new URLSearchParams(location.search).get('modelo');
-  if (ask) {
-    const u = new URL(ask, location.href);
-    if (u.origin !== location.origin) say('Solo se pueden abrir modelos guardados en esta misma web.', {close: true});
-    else { say('Descargando el modelo…', {bar: -1}); try { const q = await fetch(u); if (!q.ok) throw new Error(q.status); await open(new File([await q.blob()], decodeURIComponent(u.pathname.split('/').pop()))); } catch (e) { console.error(e); say('No se encontró el modelo del enlace.', {close: true}); } }
+  /* Modelo inicial. Fuera de Claude se abre ?modelo=silla.glb o, si no se indica,
+     el archivo modelo.glb guardado junto a la página. Si no hay ninguno, la cámara de ejemplo. */
+  const example = () => put(sample(), [], 'Cámara de ejemplo', 0);
+  const web = !hosted && /^https?:$/.test(location.protocol), ask = web && new URLSearchParams(location.search).get('modelo');
+  let fail = '';
+  if (web) {
+    const u = new URL(ask || 'modelo.glb', location.href);
+    if (u.origin !== location.origin) fail = 'Solo se pueden abrir modelos guardados en esta misma web.';
+    else try {
+      const q = await fetch(u, {cache: 'no-cache'}); if (!q.ok) throw new Error(q.status);
+      const rd = q.body.getReader(), parts = []; let got = 0;
+      for (;;) { const {done, value} = await rd.read(); if (done) break; parts.push(value); got += value.length; say(`Descargando el modelo… ${mb(got)}`, {bar: -1}); }
+      await open(new File(parts, decodeURIComponent(u.pathname.split('/').pop())));
+      if (!model) { example(); }
+    } catch (e) { if (ask) fail = 'No se encontró el modelo del enlace. Revisa el nombre, con sus mayúsculas y minúsculas.'; }
   }
+  if (!model) { example(); say(fail, {close: !!fail}); }
   window.__visor = {open, arPhone, get mats() { return mats; }, get model() { return model; }, cam, ctl};
 }
 start().catch(e => { console.error(e); say('El visor 3D no pudo arrancar. Comprueba tu conexión y que el navegador tenga WebGL activado.'); });
