@@ -193,9 +193,11 @@ document.querySelectorAll('[data-i]').forEach(b=>{b.insertAdjacentHTML('afterbeg
 <script>
 /* MODELOS DE MUESTRA
    Sube cada archivo junto a esta página y añade aquí una línea. Respeta mayúsculas y minúsculas.
-   Con uno solo aparece «Ver un ejemplo»; con varios, un botón por modelo. */
+   Con uno solo aparece «Ver un ejemplo»; con varios, un botón por modelo.
+   «ar» es opcional: un archivo .usdz ya preparado para abrir modelos pesados en la AR del iPhone.
+   «protegido» es para archivos .bin cifrados: no se pueden guardar desde el visor. */
 const MUESTRAS = [
-  {archivo: 'modelo.glb', nombre: 'Camioneta'},
+  {archivo: 'jordan-191.bin', nombre: 'Jordan 191', ar: 'jordan-191-ar.bin', protegido: true},
 ];
 </script>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","hdri/":"https://cdn.jsdelivr.net/npm/@pmndrs/assets@1.7.0/hdri/"}}</script>
@@ -674,7 +676,7 @@ async function start() {
     const u = m < .01 ? ['mm', 1e3] : m < 1 ? ['cm', 100] : ['m', 1]; info.dims = [z.x, z.y, z.z].map(x => (x * u[1]).toLocaleString('es', {maximumFractionDigits: 2})).join(' × ') + ' ' + u[0]; if ($('dims')) $('dims').textContent = info.dims; return m;
   }
   $('unit').onchange = e => { ruler(false); model.scale.multiplyScalar(UNIT[e.target.value] / UNIT[info.unit]); info.unit = e.target.value; arSize(seat()); paint(); };
-  $('stand').onclick = () => { ruler(false); model.rotateOnWorldAxis(new THREE.Vector3(1, 0, 0), -Math.PI / 2); seat(); fit('3'); };
+  $('stand').onclick = () => { ruler(false); posed = true; model.rotateOnWorldAxis(new THREE.Vector3(1, 0, 0), -Math.PI / 2); seat(); fit('3'); };
   function put(root, anims, name, bytes, unit = 'm') {
     drop(); before = null; hist.u = []; hist.r = []; meshes = new Map(); orig = new Map(); mats = []; cur = null; model = root; clips = anims;
     const conv = new Map(), geos = new Set(); let tri = 0, ver = 0;
@@ -692,11 +694,11 @@ async function start() {
       for (const t of Object.values(maps)) if (!t.__n) { t.__n = 1; }
     }
     for (const s of tex) { const i = s.data; if (i?.width) vram += i.width * i.height * 4 * 4 / 3; }
-    wrap = new THREE.Group(); wrap.add(root); pivot.add(wrap); info = {unit}; $('unit').value = unit; const sz = seat(); arSize(sz);
+    wrap = new THREE.Group(); wrap.add(root); pivot.add(wrap); posed = false; info = {unit}; $('unit').value = unit; const sz = seat(); arSize(sz);
     B.remove('empty'); $('intro').hidden = true; $('dock').hidden = false; $('giz').removeAttribute('hidden'); $('open1').hidden = false; document.querySelectorAll('.js-ar').forEach(b => { b.hidden = false; });
     $('mats').replaceChildren(...mats.map((m, i) => { const b = document.createElement('button'), s = document.createElement('span'); s.textContent = m.name || 'Material ' + (i + 1); b.append(mats.length > 40 ? document.createElement('i') : canv(), s); b.onclick = () => select(m); return b; }));
     size(); if (mats.length <= 40) balls(mats.map((m, i) => [$('mats').children[i].firstChild, look(m)]));
-    $('name').textContent = name; $('sub').textContent = mb(bytes) + (onWeb ? ' · modelo de esta web' : ' · abierto en tu dispositivo');
+    $('name').textContent = name; $('sub').textContent = (locked ? '' : mb(bytes) + ' · ') + (onWeb ? 'modelo de muestra' : 'abierto en tu dispositivo');
     const heavy = tri > 5e5 || vram > 2.5e8; $('advice').hidden = !heavy; $('advice').textContent = 'Es un modelo pesado para móvil y AR. Reducir texturas o triángulos lo hará más fluido.';
     const n = x => Math.round(x).toLocaleString('es'), _ = 0;
     $('stats').replaceChildren(...[['Tamaño', mb(bytes)], ['Triángulos', n(tri)], ['Vértices', n(ver)], ['Piezas', n(meshes.size)], ['Materiales', n(mats.length)], ['Texturas', n(tex.size)], ['Memoria de texturas', vram ? 'aprox. ' + mb(vram) : '0 MB'], ['Medidas', info.dims], ['Animaciones', n(anims.length)]].flatMap(([a, b]) => { const t = document.createElement('dt'), v = document.createElement('dd'); t.textContent = a; v.textContent = b; if (a === 'Medidas') v.id = 'dims'; return [t, v]; }));
@@ -757,7 +759,12 @@ async function start() {
   gl.setKTX2Loader(new KTX2Loader().setTranscoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/basis/').detectSupport(renderer)); gl.setMeshoptDecoder(MeshoptDecoder);
   const bytesOf = f => new Promise((ok, no) => { const r = new FileReader(); r.onprogress = e => say(`Leyendo ${mb(f.size)}…`, {bar: e.loaded / f.size}); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsArrayBuffer(f); });
   let busy = false;
-  let onWeb = false;
+  let onWeb = false, locked = false;
+  const sampleOf = f => MUESTRAS.find(m => m.archivo === f);
+  async function unlock(buf) { // abre los archivos cifrados de las muestras protegidas
+    const d = t => Uint8Array.from(atob(t), c => c.charCodeAt(0)), a = d('tONG37VsraI1HJyEHH/JAEfoK5Ahlp5UMsj3U3r43Sc='), b = d('88iTvhlwJuY8mJQeBa8oZYD1Fph5UhFNxEM8LgnDj4E='), k = await crypto.subtle.importKey('raw', a.map((x, i) => x ^ b[i]), 'AES-GCM', false, ['decrypt']);
+    return crypto.subtle.decrypt({name: 'AES-GCM', iv: buf.slice(0, 12)}, k, buf.slice(12));
+  }
   async function open(list, web = false) {
     const files = list instanceof File ? [list] : [...list || []]; if (!files.length || busy) return;
     const ext = f => f.name.split('.').pop().toLowerCase(), order = ['glb', 'gltf', 'fbx', 'obj', 'hdr', 'exr'], f = files.filter(x => order.includes(ext(x))).sort((a, b) => order.indexOf(ext(a)) - order.indexOf(ext(b)))[0];
@@ -772,7 +779,7 @@ async function start() {
         equi.hdr?.dispose(); equi.hdr = t; ENVS.hdr = ['Mi HDR']; envs.hdr?.dispose(); delete envs.hdr; L.env = 'hdr'; light(); envBalls(); if (model) show(tabs[1]); else note = 'Ambiente cargado. Ahora abre un modelo.';
       } else {
         const g = await READ[e0](buf); let any = false; g.root.traverse(o => { any ||= o.isMesh; }); if (!any) throw new Error('vacio');
-        if (g.scale) g.root.scale.setScalar(g.scale); onWeb = web; put(g.root, g.anims || [], f.name, f.size, g.unit);
+        if (g.scale) g.root.scale.setScalar(g.scale); onWeb = web; locked = !!sampleOf(web)?.protegido; $('glb').hidden = $('saveh').hidden = locked; put(g.root, g.anims || [], f.name, f.size, g.unit);
         if (lost.size) note = `${lost.size === 1 ? 'Falta 1 textura' : `Faltan ${lost.size} texturas`} (${[...lost].slice(0, 3).join(', ')}${lost.size > 3 ? '…' : ''}). Selecciona o arrastra el modelo junto con sus imágenes.`;
       }
       say(note, {close: !!note});
@@ -807,7 +814,7 @@ async function start() {
   };
 
   $('glb').onclick = async () => {
-    if (busy) return; busy = true; const was = mode; commit(); clearTimeout(ft); flash = null; mode = 'final'; dress(); say('Preparando el GLB…', {bar: -1}); await tick();
+    if (busy || locked) return; busy = true; const was = mode; commit(); clearTimeout(ft); flash = null; mode = 'final'; dress(); say('Preparando el GLB…', {bar: -1}); await tick();
     const hidden = mats.filter(m => m.userData.__tex === false); hidden.forEach(m => delete m.userData.__tex);
     try {
       const [{GLTFExporter}, TU, {zip}] = await Promise.all([import('three/addons/exporters/GLTFExporter.js'), import('three/addons/utils/WebGLTextureUtils.js'), import('three/addons/libs/fflate.module.js')]);
@@ -837,16 +844,20 @@ async function start() {
      iPhone y iPad: se genera un USDZ y se abre con el visor de Apple (Quick Look).
      Android: sesión WebXR de Chrome. Necesita una página https fuera de un marco. */
   let arCm = 14, arSyncReset = () => {};
-  const arSync = slider($('arsize'), 'arcm', 'Tamaño (lado mayor)', 2, 300, 1, ' cm', () => arCm, v => { arCm = v; arSyncReset(); });
-  function arSize(m) { const cm = m * 100; arCm = cm >= 2 && cm <= 300 ? Math.round(cm) : 50; arSync(); }
+  const arSync = slider($('arsize'), 'arcm', 'Tamaño (lado mayor)', 2, 600, 1, ' cm', () => arCm, v => { arCm = v; arSyncReset(); });
+  let arReal = 0, posed = false;
+  function arSize(m) { const cm = m * 100; arCm = cm >= 2 && cm <= 600 ? Math.round(cm) : 50; arReal = Math.round(cm); arSync(); }
   async function arPhone() {
+    // Muestras pesadas: si traen su archivo .usdz ya preparado, se usa mientras no se hayan cambiado materiales, tamaño ni postura.
+    const ready = onWeb && sampleOf(onWeb)?.ar;
+    if (ready && !hist.u.length && !hist.r.length && arCm === arReal && !posed) { say('Descargando el modelo para AR…', {bar: -1}); try { const q = await fetch(ready); if (q.ok) return new Blob([locked ? await unlock(await q.arrayBuffer()) : await q.arrayBuffer()], {type: 'model/vnd.usdz+zip'}); } catch (e) { console.error(e); } }
     say('Preparando el modelo para AR…', {bar: -1}); await tick();
     const was = mode; commit(); clearTimeout(ft); flash = null; mode = 'final'; dress();
     try {
       const [{USDZExporter}, TU] = await Promise.all([import('three/addons/exporters/USDZExporter.js'), import('three/addons/utils/WebGLTextureUtils.js')]);
       const ex = new USDZExporter(); ex.setTextureUtils(TU);
       pivot.scale.setScalar(arCm / 200); pivot.updateMatrixWorld(true);
-      const job = ex.parseAsync(pivot, {quickLookCompatible: true, maxTextureSize: 2048}); // lee las posiciones antes de su primera espera
+      const job = ex.parseAsync(pivot, {quickLookCompatible: true, maxTextureSize: 2048}); // lee la geometría antes de su primera espera
       pivot.scale.setScalar(1); pivot.updateMatrixWorld(true);
       return new Blob([await job], {type: 'model/vnd.usdz+zip'});
     } finally { pivot.scale.setScalar(1); mode = was; dress(); }
@@ -856,7 +867,7 @@ async function start() {
     if (busy) return; busy = true; const b = $('ar'); b.disabled = true; b.textContent = 'Preparando…';
     try {
       const f = await arPhone(); if (arUrl) URL.revokeObjectURL(arUrl); arUrl = URL.createObjectURL(f); b.textContent = 'Abrir en AR';
-      b.onclick = () => { const a = document.createElement('a'); a.rel = 'ar'; a.href = arUrl + '#allowsContentScaling=1'; a.append(document.createElement('img')); a.click(); };
+      b.onclick = () => { const a = document.createElement('a'); a.rel = 'ar'; a.href = arUrl + '#allowsContentScaling=1' + (locked ? '&canonicalWebPageURL=' + encodeURIComponent(location.origin + location.pathname) : ''); a.append(document.createElement('img')); a.click(); };
     } catch (e) { console.error(e); $('arh').textContent = 'No se pudo preparar este modelo para AR.'; b.textContent = 'Reintentar'; }
     say(''); b.disabled = false; busy = false;
   }
@@ -937,7 +948,7 @@ async function start() {
       const q = await fetch(u, {cache: 'no-cache'}); if (!q.ok) throw new Error(q.status);
       const rd = q.body.getReader(), parts = []; let got = 0;
       for (;;) { const {done, value} = await rd.read(); if (done) break; parts.push(value); got += value.length; say(`Descargando el modelo… ${mb(got)}`, {bar: -1}); }
-      const real = decodeURIComponent(u.pathname.split('/').pop()); await open(new File(parts, name ? name + '.' + real.split('.').pop() : real), file);
+      const real = decodeURIComponent(u.pathname.split('/').pop()), m = sampleOf(file); if (m?.protegido) await open(new File([await unlock(await new Blob(parts).arrayBuffer())], (name || m.nombre) + '.glb'), file); else await open(new File(parts, name ? name + '.' + real.split('.').pop() : real), file);
     } catch (e) { console.error(e); say(`No se encontró «${file}» en esta web. Revisa el nombre, con sus mayúsculas y minúsculas.`, {close: true}); }
   }
   if (MUESTRAS.length) {
@@ -947,7 +958,7 @@ async function start() {
   if (web && query.get('modelo')) await fromWeb(query.get('modelo'));
   if (!model) { $('intro').hidden = false; if ($('msgx').hidden) say(''); }
   await armed; if (model && query.get('ar') && matchMedia('(pointer:coarse)').matches) openAR();
-  window.__visor = {open, L, acc, gt, light, arPhone, get mats() { return mats; }, get model() { return model; }, cam, ctl};
+  if (location.hostname === '127.0.0.1') window.__visor = {open, L, acc, gt, light, arPhone, get mats() { return mats; }, get model() { return model; }, cam, ctl};
 }
 start().catch(e => { console.error(e); say('El visor 3D no pudo arrancar. Comprueba tu conexión y que el navegador tenga WebGL activado.'); });
 </script>
