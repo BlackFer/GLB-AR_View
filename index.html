@@ -266,7 +266,7 @@ async function start() {
   const cv = renderer.domElement; cv.className = 'v'; cv.tabIndex = 0; cv.setAttribute('aria-label', 'Vista 3D del modelo'); stage.prepend(cv);
   cv.addEventListener('webglcontextlost', () => say('Este dispositivo se ha quedado sin memoria gráfica. Recarga la página o prueba con un modelo más ligero.', {close: true}));
   const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(32, 1, .01, 100);
-  const ctl = new OrbitControls(cam, cv); ctl.enableDamping = true; ctl.dampingFactor = .08; ctl.minDistance = .08; ctl.maxDistance = 40; ctl.zoomToCursor = true; ctl.autoRotateSpeed = 1.6;
+  const ctl = new OrbitControls(cam, cv); ctl.enableDamping = true; ctl.dampingFactor = .08; ctl.minDistance = .08; ctl.maxDistance = 40; ctl.enableZoom = false; ctl.touches.TWO = null; // rueda y pellizco propios, más abajo ctl.autoRotateSpeed = 1.6;
   const key = new THREE.DirectionalLight(0xffffff, 2); key.castShadow = true; key.shadow.mapSize.set(lite ? 1536 : 3072, lite ? 1536 : 3072); key.shadow.radius = 6; key.shadow.bias = -.0004; key.shadow.normalBias = .012;
   Object.assign(key.shadow.camera, {left: -2.4, right: 2.4, top: 2.4, bottom: -2.4, near: .1, far: 14});
   scene.add(key, key.target);
@@ -282,7 +282,7 @@ async function start() {
     const dt = Math.min(clock.getDelta(), .1);
     if (mixer && playing) { mixer.update(dt); need = 2; }
     if (renderer.xr.isPresenting) { if (frame) xrFrame?.(frame); renderer.render(scene, cam); return; }
-    turn(dt); glide(dt); if (ctl.update(dt)) need = 2;
+    turn(dt); glide(dt); follow(dt); if (ctl.update(dt)) need = 2;
     if (acc.hold) return;
     if (need > 0) { need--; live(); pace(t); overlay(); acc.n = 0; acc.t = performance.now(); }
     else if (model && acc.n < acc.N && performance.now() - acc.t > 130) refine();
@@ -320,6 +320,29 @@ async function start() {
     const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
     zoomBy(Math.exp(e.ctrlKey ? THREE.MathUtils.clamp(px, -40, 40) * .01 : THREE.MathUtils.clamp(px, -140, 140) * .0017), e.clientX, e.clientY);
   }, {passive: false, capture: true});
+  /* Dos dedos: el punto del modelo que hay entre ellos se queda pegado a los dedos al abrirlos, cerrarlos o desplazarlos. */
+  const pinch = {pts: new Map(), on: false, k: 1, dx: 0, dy: 0, P: null, x: 0, y: 0, span: 1};
+  const midway = () => { const [a, b] = [...pinch.pts.values()]; return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.max(24, Math.hypot(a[0] - b[0], a[1] - b[1]))]; };
+  cv.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch') return; if (e.isPrimary) pinch.pts.clear(); pinch.pts.set(e.pointerId, [e.clientX, e.clientY]); if (pinch.pts.size !== 2) return;
+    [pinch.x, pinch.y, pinch.span] = midway(); tw = null; zoom.goal = 0; zoom.at = null; zoom.t = 0; anchor(pinch.x, pinch.y); pinch.P = zoom.at ? zoom.at.clone() : ctl.target.clone(); zoom.at = null; Object.assign(pinch, {on: true, k: 1, dx: 0, dy: 0});
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!pinch.pts.has(e.pointerId)) return; pinch.pts.set(e.pointerId, [e.clientX, e.clientY]); if (!pinch.on || pinch.pts.size !== 2) return;
+    const [x, y, s] = midway(); pinch.k *= pinch.span / s; pinch.dx += x - pinch.x; pinch.dy += y - pinch.y; pinch.x = x; pinch.y = y; pinch.span = s;
+  });
+  const lift = e => { pinch.pts.delete(e.pointerId); if (pinch.pts.size < 2) pinch.on = false; }; for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) cv.addEventListener(n, lift);
+  for (const n of ['gesturestart', 'gesturechange']) document.addEventListener(n, e => e.preventDefault(), {passive: false}); // Safari: que no amplíe la página
+  function follow(dt) { // aplica el gesto repartido en los fotogramas, sin saltos ni retraso apreciable
+    const {P} = pinch, left = Math.log(pinch.k); if (!P || (Math.abs(left) < 1e-4 && Math.abs(pinch.dx) + Math.abs(pinch.dy) < .05)) return;
+    const f = calm.matches ? 1 : 1 - Math.exp(-dt * 28), d = dist(), want = Math.exp(left * f), k = THREE.MathUtils.clamp(d * want, ctl.minDistance, ctl.maxDistance) / d; pinch.k /= want;
+    cam.position.sub(P).multiplyScalar(k).add(P); ctl.target.sub(P).multiplyScalar(k).add(P);
+    const px = pinch.dx * f, py = pinch.dy * f; pinch.dx -= px; pinch.dy -= py;
+    const e = cam.matrixWorld.elements, fw = cam.getWorldDirection(new THREE.Vector3()), depth = Math.max(.02, P.clone().sub(cam.position).dot(fw)), w = 2 * depth * Math.tan(cam.fov * Math.PI / 360) / stage.clientHeight;
+    const m = new THREE.Vector3(e[0], e[1], e[2]).multiplyScalar(-px * w).add(new THREE.Vector3(e[4], e[5], e[6]).multiplyScalar(py * w));
+    if (k > 1) m.add(zoom.home.clone().sub(ctl.target).multiplyScalar(d < zoom.fitD ? Math.min(1, d * (k - 1) / (zoom.fitD - d)) : Math.min(1, (k - 1) * 3))); // al alejar, vuelve al centro
+    cam.position.add(m); ctl.target.add(m); need = 2;
+  }
   cv.addEventListener('dblclick', e => zoomBy(.55, e.clientX, e.clientY));
   cv.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') zoom.goal = 0; });
   $('zin').onclick = () => zoomBy(1 / 1.35); $('zout').onclick = () => zoomBy(1.35);
@@ -393,14 +416,14 @@ async function start() {
   }
   function pace(now) { // vigila la fluidez
     const d = now - gt.last; gt.last = now; if (!gt.auto || d > 250) return; gt.slow = d > 30 ? gt.slow + 1 : Math.max(0, gt.slow - 2);
-    if (gt.slow > 24 && gt.level < 3) { gt.level++; gt.slow = -20; if (gt.level === 3) size(); }
+    if (gt.slow > (lite ? 10 : 24) && gt.level < 3) { gt.level++; gt.slow = lite ? -6 : -20; if (gt.level === 3) size(); }
   }
   const size = () => {
     const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h || renderer.xr.isPresenting) return;
     renderer.setPixelRatio(Math.min(devicePixelRatio, gt.level === 3 ? 1.25 : 2)); renderer.setSize(w, h, false);
     const was = wrap && fitDist(); cam.aspect = w / h; cam.updateProjectionMatrix();
     if (wrap) { // conserva el ángulo y el encuadre al abrir o cerrar el panel
-      zoom.fitD = fitDist(); const k = zoom.fitD / was; ctl.maxDistance = zoom.fitD * 4; tw = null; zoom.goal = 0;
+      zoom.fitD = fitDist(); const k = zoom.fitD / was; ctl.maxDistance = zoom.fitD * 1.8; tw = null; zoom.goal = 0;
       cam.position.sub(ctl.target).multiplyScalar(k).add(ctl.target); ctl.update();
     }
     need = 1; acc.n = 0; live(); overlay();
@@ -629,7 +652,7 @@ async function start() {
   const DIR = {3: [.55, .32, 1], f: [0, .02, 1], b: [0, .02, -1], s: [1, .02, 0], l: [-1, .02, 0], t: [0, 1, .001], u: [0, -1, .001]};
   let tw = null;
   function fit(v, soft = true) {
-    if (!wrap) return; const d = fitDist(new THREE.Vector3(...DIR[v])); zoom.goal = 0; zoom.at = null; zoom.home.copy(ball3.center); zoom.fitD = d; ctl.maxDistance = d * 4;
+    if (!wrap) return; const d = fitDist(new THREE.Vector3(...DIR[v])); zoom.goal = 0; zoom.at = null; zoom.home.copy(ball3.center); zoom.fitD = d; ctl.maxDistance = d * 1.8;
     const a = new THREE.Spherical().setFromVector3(cam.position.clone().sub(ctl.target)), b = new THREE.Spherical().setFromVector3(new THREE.Vector3(...DIR[v]).normalize()); b.radius = d;
     while (b.theta - a.theta > Math.PI) b.theta -= 2 * Math.PI; while (a.theta - b.theta > Math.PI) b.theta += 2 * Math.PI;
     tw = {t: 0, a, b, p: ctl.target.clone(), q: ball3.center.clone()}; if (!soft || calm.matches) tw.t = 1; turn(0); paint();
