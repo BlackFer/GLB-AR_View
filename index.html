@@ -195,9 +195,10 @@ document.querySelectorAll('[data-i]').forEach(b=>{b.insertAdjacentHTML('afterbeg
    Sube cada archivo junto a esta página y añade aquí una línea. Respeta mayúsculas y minúsculas.
    Con uno solo aparece «Ver un ejemplo»; con varios, un botón por modelo.
    «ar» es opcional: un archivo .usdz ya preparado para abrir modelos pesados en la AR del iPhone.
+   «movil» es opcional: una versión con texturas más ligeras para teléfonos.
    «protegido» es para archivos .bin cifrados: no se pueden guardar desde el visor. */
 const MUESTRAS = [
-  {archivo: 'jordan-191.bin', nombre: 'Jordan 191', ar: 'jordan-191-ar.bin', protegido: true},
+  {archivo: 'jordan-191.bin', nombre: 'Jordan 191', movil: 'jordan-191-movil.bin', ar: 'jordan-191-ar.bin', protegido: true},
 ];
 </script>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","hdri/":"https://cdn.jsdelivr.net/npm/@pmndrs/assets@1.7.0/hdri/"}}</script>
@@ -263,6 +264,7 @@ async function start() {
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const cv = renderer.domElement; cv.className = 'v'; cv.tabIndex = 0; cv.setAttribute('aria-label', 'Vista 3D del modelo'); stage.prepend(cv);
+  cv.addEventListener('webglcontextlost', () => say('Este dispositivo se ha quedado sin memoria gráfica. Recarga la página o prueba con un modelo más ligero.', {close: true}));
   const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(32, 1, .01, 100);
   const ctl = new OrbitControls(cam, cv); ctl.enableDamping = true; ctl.dampingFactor = .08; ctl.minDistance = .08; ctl.maxDistance = 40; ctl.zoomToCursor = true; ctl.autoRotateSpeed = 1.6;
   const key = new THREE.DirectionalLight(0xffffff, 2); key.castShadow = true; key.shadow.mapSize.set(lite ? 1536 : 3072, lite ? 1536 : 3072); key.shadow.radius = 6; key.shadow.bias = -.0004; key.shadow.normalBias = .012;
@@ -374,7 +376,12 @@ async function start() {
   const mulM = pass({g: null, s: 0}, 'uniform sampler2D g; uniform float s; void main(){float f=mix(1.,texture2D(g,vUv).r,s); gl_FragColor=vec4(f,f,f,1.);}');
   Object.assign(mulM, {blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor, transparent: true});
   const clearParts = () => { const g = []; if (mode === 'final') for (const [o, m] of meshes) if ([m].flat().some(x => x.transmission > 0 || x.opacity < .99)) { g.push(o); o.layers.set(31); } return g; };
+  function clip() { // ajusta el rango de profundidad al modelo: evita parpadeos entre superficies cercanas en móviles
+    const d = cam.position.distanceTo(ball3.center), n = grid.visible ? dist() * .02 : Math.max(dist() * .02, d - ball3.radius * 1.15), f = d + 14;
+    if (Math.abs(cam.near / n - 1) > .01 || Math.abs(cam.far / f - 1) > .01) { cam.near = n; cam.far = f; cam.updateProjectionMatrix(); }
+  }
   function live() { // un fotograma en movimiento
+    if (model) clip();
     if (model && (touch.dirty || (mixer && playing))) contact(); tplane.visible = L.sh && mode !== 'wire' && !!model; tplane.material.opacity = Math.min(1, L.ao * 1.1);
     renderer.render(scene, cam); gt.on = !!model && L.ao > 0 && gt.level < 2 && (mode === 'final' || mode === 'clay'); if (!gt.on) return;
     const k = gt.level ? .5 : .75, w = Math.max(2, Math.round(cv.width * k)), h = Math.max(2, Math.round(cv.height * k));
@@ -765,6 +772,11 @@ async function start() {
     const d = t => Uint8Array.from(atob(t), c => c.charCodeAt(0)), a = d('tONG37VsraI1HJyEHH/JAEfoK5Ahlp5UMsj3U3r43Sc='), b = d('88iTvhlwJuY8mJQeBa8oZYD1Fph5UhFNxEM8LgnDj4E='), k = await crypto.subtle.importKey('raw', a.map((x, i) => x ^ b[i]), 'AES-GCM', false, ['decrypt']);
     return crypto.subtle.decrypt({name: 'AES-GCM', iv: buf.slice(0, 12)}, k, buf.slice(12));
   }
+  function slim(root, max) { // en teléfonos: reduce las texturas hasta que quepan con holgura en la memoria gráfica
+    const src = new Set(), side = i => Math.max(i.width, i.height); root.traverse(o => { for (const m of [o.material].flat()) if (m) for (const k of MAPS) if (m[k] && !m[k].isCompressedTexture && m[k].image?.width) src.add(m[k].source); });
+    const total = c => { let t = 0; for (const s of src) { const k = Math.min(1, c / side(s.data)); t += s.data.width * s.data.height * k * k * 16 / 3; } return t; }; let cap = 4096; while (cap > 256 && total(cap) > max) cap /= 2;
+    for (const s of src) { const i = s.data, k = cap / side(i); if (k >= 1) continue; const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(i.width * k)); c.height = Math.max(1, Math.round(i.height * k)); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(i, 0, 0, c.width, c.height); s.data = c; s.needsUpdate = true; i.close?.(); }
+  }
   async function open(list, web = false) {
     const files = list instanceof File ? [list] : [...list || []]; if (!files.length || busy) return;
     const ext = f => f.name.split('.').pop().toLowerCase(), order = ['glb', 'gltf', 'fbx', 'obj', 'hdr', 'exr'], f = files.filter(x => order.includes(ext(x))).sort((a, b) => order.indexOf(ext(a)) - order.indexOf(ext(b)))[0];
@@ -779,7 +791,7 @@ async function start() {
         equi.hdr?.dispose(); equi.hdr = t; ENVS.hdr = ['Mi HDR']; envs.hdr?.dispose(); delete envs.hdr; L.env = 'hdr'; light(); envBalls(); if (model) show(tabs[1]); else note = 'Ambiente cargado. Ahora abre un modelo.';
       } else {
         const g = await READ[e0](buf); let any = false; g.root.traverse(o => { any ||= o.isMesh; }); if (!any) throw new Error('vacio');
-        if (g.scale) g.root.scale.setScalar(g.scale); onWeb = web; locked = !!sampleOf(web)?.protegido; $('glb').hidden = $('saveh').hidden = locked; put(g.root, g.anims || [], f.name, f.size, g.unit);
+        if (lite) slim(g.root, 1.3e8); if (g.scale) g.root.scale.setScalar(g.scale); onWeb = web; locked = !!sampleOf(web)?.protegido; $('glb').hidden = $('saveh').hidden = locked; put(g.root, g.anims || [], f.name, f.size, g.unit);
         if (lost.size) note = `${lost.size === 1 ? 'Falta 1 textura' : `Faltan ${lost.size} texturas`} (${[...lost].slice(0, 3).join(', ')}${lost.size > 3 ? '…' : ''}). Selecciona o arrastra el modelo junto con sus imágenes.`;
       }
       say(note, {close: !!note});
@@ -897,7 +909,7 @@ async function start() {
     if (busy) return; const ui = $('xr'); ui.hidden = false; let session;
     try { ruler(false); tw = null; session = await navigator.xr.requestSession('immersive-ar', {requiredFeatures: ['hit-test', 'dom-overlay'], domOverlay: {root: ui}}); }
     catch (e) { console.error(e); ui.hidden = true; return say('No se pudo iniciar la AR. Revisa el permiso de cámara y que tengas instalado Google Play Services para RA.', {close: true}); }
-    commit(); zoom.goal = 0; const keep = {bg: scene.background, grid: grid.visible, floor: floor.visible}, S0 = arCm / 200, sc = key.shadow.camera, off = key.position.clone().setY(key.position.y - .5).normalize();
+    commit(); zoom.goal = 0; cam.near = .01; cam.far = 100; cam.updateProjectionMatrix(); const keep = {bg: scene.background, grid: grid.visible, floor: floor.visible}, S0 = arCm / 200, sc = key.shadow.camera, off = key.position.clone().setY(key.position.y - .5).normalize();
     const ring = new THREE.Mesh(new THREE.RingGeometry(.07, .085, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({color: 0xffffff})); ring.matrixAutoUpdate = false; ring.visible = false; scene.add(ring);
     scene.background = null; grid.visible = floor.visible = pivot.visible = false; pivot.scale.setScalar(S0);
     const text = t => { $('xrt').textContent = t; }; text('Mueve el móvil despacio para encontrar el suelo o una mesa.');
@@ -941,7 +953,7 @@ async function start() {
   async function fromWeb(file, name) {
     if (busy) return;
     if (!web) return say('Has abierto la página como archivo suelto y el navegador no deja cargar el ejemplo. Entra por la dirección de tu web, o arrastra aquí el archivo ' + file + '.', {close: true});
-    const u = new URL(file, location.href);
+    const u = new URL((lite && sampleOf(file)?.movil) || file, location.href);
     if (u.origin !== location.origin) return say('Solo se pueden abrir modelos guardados en esta misma web.', {close: true});
     say('Descargando el modelo…', {bar: -1});
     try {
